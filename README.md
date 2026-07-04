@@ -6,26 +6,25 @@
 [![PHP Version](https://img.shields.io/packagist/php-v/webrek/laravel-outbox.svg?style=flat-square)](https://php.net)
 [![License](https://img.shields.io/packagist/l/webrek/laravel-outbox.svg?style=flat-square)](LICENSE)
 
-Un *transactional outbox* para Laravel. Coloca un mensaje **dentro de la misma
-transacción de base de datos** que tu escritura de negocio, y un *relay* lo
-entrega después con reintentos y *backoff*. La escritura y el mensaje hacen
-*commit* juntos —o aterrizan ambos o ninguno— de modo que nunca publicas un
-evento de un cambio que se revirtió, ni pierdes un evento de un cambio que sí se
-confirmó.
+A *transactional outbox* for Laravel. Write a message **inside the same database
+transaction** as your business write, and a *relay* delivers it afterwards with
+retries and *backoff*. The write and the message commit together —either both
+land or neither does— so you never publish an event for a change that was rolled
+back, nor lose an event for a change that was committed.
 
-Esta es la mitad productora del *exactly-once*. Combínalo con
-[webrek/laravel-idempotency](https://github.com/webrek/laravel-idempotency) en
-el consumidor para obtener efectos *exactly-once* de extremo a extremo sobre una
-infraestructura *at-least-once*.
+This is the producer half of *exactly-once*. Pair it with
+[webrek/laravel-idempotency](https://github.com/webrek/laravel-idempotency) on
+the consumer to get end-to-end *exactly-once* effects on top of *at-least-once*
+infrastructure.
 
-## Por qué
+## Why
 
-Despachar un *job* en cola, disparar un *webhook* o publicar en un *broker*
-*después* de guardar un modelo es un *dual write*: si el proceso muere entre el
-*commit* y el despacho, el efecto secundario se pierde. Hacerlo *antes* del
-*commit* es peor: el efecto se dispara incluso si la transacción se revierte. El
-patrón *outbox* elimina esa brecha escribiendo la intención en la misma base de
-datos, dentro de la misma transacción, y entregándola desde ahí.
+Dispatching a queued *job*, firing a *webhook*, or publishing to a *broker*
+*after* saving a model is a *dual write*: if the process dies between the commit
+and the dispatch, the side effect is lost. Doing it *before* the commit is
+worse: the effect fires even if the transaction is rolled back. The *outbox*
+pattern closes that gap by writing the intent to the same database, within the
+same transaction, and delivering it from there.
 
 ```php
 use Illuminate\Support\Facades\DB;
@@ -34,69 +33,67 @@ use Webrek\Outbox\Facades\Outbox;
 DB::transaction(function () use ($request) {
     $order = Order::create($request->validated());
 
-    // Hace commit atómicamente con la orden. Sin orden, no hay mensaje — y viceversa.
+    // Commits atomically with the order. No order, no message — and vice versa.
     Outbox::publish('order.placed', ['order_id' => $order->id]);
 });
 ```
 
-## Instalación
+## Installation
 
 ```bash
 composer require webrek/laravel-outbox
 ```
 
-Publica y ejecuta la migración:
+Publish and run the migration:
 
 ```bash
 php artisan vendor:publish --tag=outbox-migrations
 php artisan migrate
 ```
 
-Opcionalmente publica la configuración:
+Optionally publish the configuration:
 
 ```bash
 php artisan vendor:publish --tag=outbox-config
 ```
 
-> La tabla del *outbox* debe vivir en la **misma conexión** que los datos junto a
-> los que colocas los mensajes —la atomicidad solo abarca la transacción de una
-> sola conexión. Configura `outbox.connection` en consecuencia (por defecto usa
-> tu conexión predeterminada).
+> The *outbox* table must live on the **same connection** as the data you write
+> the messages alongside —atomicity only spans a single-connection transaction.
+> Set `outbox.connection` accordingly (it defaults to your default connection).
 
-## Entrega de mensajes mediante el relay
+## Delivering messages through the relay
 
-Ejecuta el *relay* como un *worker* de larga duración (como `queue:work`):
+Run the *relay* as a long-running *worker* (like `queue:work`):
 
 ```bash
 php artisan outbox:work
 ```
 
-Reclama los mensajes vencidos con un *row lock* —es seguro correr varios
-*workers* en paralelo—, entrega cada uno a un **publisher** y lo marca como
-publicado. Una entrega fallida se reintenta con *backoff* exponencial hasta
-`max_attempts`, tras lo cual el mensaje se descarta. Un mensaje que quedó en
-`processing` por un *worker* que se cayó se reclama una vez que pasa
-`claim_timeout`.
+It claims due messages with a *row lock* —it is safe to run several *workers* in
+parallel—, delivers each one to a **publisher**, and marks it as published. A
+failed delivery is retried with exponential *backoff* up to `max_attempts`,
+after which the message is discarded. A message left in `processing` by a
+*worker* that crashed is reclaimed once `claim_timeout` passes.
 
-Procesa un solo lote y termina (útil para tareas programadas o pruebas):
+Process a single batch and exit (useful for scheduled tasks or tests):
 
 ```bash
 php artisan outbox:work --once
 ```
 
-Recorta los mensajes ya entregados de forma programada:
+Prune already-delivered messages on a schedule:
 
 ```php
 use Illuminate\Support\Facades\Schedule;
 
-Schedule::command('outbox:prune')->daily();   // conserva las últimas `prune.retention_hours`
+Schedule::command('outbox:prune')->daily();   // keeps the last `prune.retention_hours`
 ```
 
-## Entrega de mensajes al exterior
+## Delivering messages to the outside world
 
-Cómo llega un mensaje al mundo exterior depende de un **publisher**. De fábrica
-el paquete incluye `EventPublisher`, que convierte cada mensaje en un evento
-`OutboxMessageReady` que puedes escuchar:
+How a message reaches the outside world depends on a **publisher**. Out of the
+box the package ships `EventPublisher`, which turns each message into an
+`OutboxMessageReady` event you can listen for:
 
 ```php
 use Webrek\Outbox\Events\OutboxMessageReady;
@@ -108,11 +105,11 @@ Event::listen(OutboxMessageReady::class, function (OutboxMessageReady $event) {
 });
 ```
 
-La entrega es síncrona: si el *listener* lanza una excepción, el mensaje se
-reprograma; si retorna, el mensaje se marca como publicado.
+Delivery is synchronous: if the *listener* throws an exception, the message is
+rescheduled; if it returns, the message is marked as published.
 
-¿Prefieres una clase dedicada? Implementa el contrato y apunta la configuración
-hacia ella:
+Prefer a dedicated class? Implement the contract and point the configuration at
+it:
 
 ```php
 use Webrek\Outbox\Contracts\Publisher;
@@ -122,8 +119,8 @@ class BrokerPublisher implements Publisher
 {
     public function publish(OutboxMessage $message): void
     {
-        // empuja a Kafka / RabbitMQ / SNS / un endpoint HTTP…
-        // lanza una excepción para reintentar, retorna para confirmar.
+        // push to Kafka / RabbitMQ / SNS / an HTTP endpoint…
+        // throw an exception to retry, return to acknowledge.
     }
 }
 ```
@@ -133,48 +130,47 @@ class BrokerPublisher implements Publisher
 'publisher' => App\Outbox\BrokerPublisher::class,
 ```
 
-## Observabilidad
+## Observability
 
-El *relay* dispara eventos de ciclo de vida a los que puedes engancharte para
-métricas y alertas:
+The *relay* fires lifecycle events you can hook into for metrics and alerting:
 
-| Evento | Cuándo |
+| Event | When |
 | --- | --- |
-| `OutboxMessagePublished` | Un mensaje se entregó correctamente. |
-| `OutboxMessageFailed` | Un intento falló; el mensaje se reintentará. |
-| `OutboxMessageDiscarded` | Se agotó el presupuesto de reintentos; se abandona el mensaje. |
+| `OutboxMessagePublished` | A message was delivered successfully. |
+| `OutboxMessageFailed` | An attempt failed; the message will be retried. |
+| `OutboxMessageDiscarded` | The retry budget was exhausted; the message is abandoned. |
 
-Cada uno lleva el `OutboxMessage`; los eventos de falla también llevan el `Throwable`.
+Each one carries the `OutboxMessage`; the failure events also carry the `Throwable`.
 
-## Recuperación de mensajes descartados
+## Recovering discarded messages
 
-Un mensaje que agota su presupuesto de reintentos se marca como `failed` y se
-deja en la tabla para inspección —nunca se descarta en silencio. Una vez que
-hayas corregido el sistema *downstream*, regresa los mensajes a `pending` para
-que el *relay* los intente de nuevo con un presupuesto fresco:
+A message that exhausts its retry budget is marked as `failed` and left in the
+table for inspection —it is never discarded silently. Once you have fixed the
+*downstream* system, move the messages back to `pending` so the *relay* tries
+them again with a fresh budget:
 
 ```bash
-php artisan outbox:retry --all          # todos los mensajes descartados
-php artisan outbox:retry <id> <id> …    # mensajes específicos
+php artisan outbox:retry --all          # all discarded messages
+php artisan outbox:retry <id> <id> …    # specific messages
 ```
 
-Para distribuir los reintentos de un gran *backlog* y que no se disparen todos a
-la vez, sube `retry.jitter` (0–1) antes de reprocesar.
+To spread out the retries of a large *backlog* so they don't all fire at once,
+raise `retry.jitter` (0–1) before reprocessing.
 
-## Inspección del outbox
+## Inspecting the outbox
 
-Observa de un vistazo cuántos mensajes hay en cada estado —y qué tan rezagado
-está el más antiguo en `pending`:
+See at a glance how many messages are in each state —and how far behind the
+oldest `pending` one is:
 
 ```bash
 php artisan outbox:status
 ```
 
-## Simularlo en pruebas
+## Faking it in tests
 
-`Outbox::fake()` intercambia el *outbox* por un registrador en memoria, de modo
-que las pruebas de tu aplicación pueden verificar qué se publicaría sin escribir
-en la base de datos ni ejecutar el *relay*:
+`Outbox::fake()` swaps the *outbox* for an in-memory recorder, so your
+application tests can assert what would be published without writing to the
+database or running the *relay*:
 
 ```php
 use Webrek\Outbox\Facades\Outbox;
@@ -185,24 +181,24 @@ $this->post('/orders', [...]);
 
 Outbox::assertPublished('order.placed', fn ($message) => $message->payload['id'] === $order->id);
 Outbox::assertPublishedTimes('order.placed', 1);
-Outbox::assertNothingPublished();   // o verifica que nada se haya filtrado
+Outbox::assertNothingPublished();   // or verify that nothing leaked
 ```
 
-## Configuración
+## Configuration
 
 ```php
 return [
-    'connection' => env('OUTBOX_CONNECTION'),   // misma conexión que tus datos de negocio
+    'connection' => env('OUTBOX_CONNECTION'),   // same connection as your business data
     'table' => 'outbox_messages',
     'publisher' => Webrek\Outbox\Publishers\EventPublisher::class,
-    'max_attempts' => 10,                        // intentos antes de descartar
-    'batch_size' => 100,                         // mensajes reclamados por pasada del relay
-    'claim_timeout' => 300,                       // segundos antes de reclamar un mensaje atorado
+    'max_attempts' => 10,                        // attempts before discarding
+    'batch_size' => 100,                         // messages claimed per relay pass
+    'claim_timeout' => 300,                       // seconds before reclaiming a stuck message
     'retry' => [
         'base_seconds' => 10,                     // delay = base * multiplier^(attempt - 1)
         'max_seconds' => 3600,
         'multiplier' => 2,
-        'jitter' => 0.0,                          // 0–1: distribuye los reintentos para evitar un thundering herd
+        'jitter' => 0.0,                          // 0–1: spreads retries to avoid a thundering herd
     ],
     'prune' => [
         'retention_hours' => 168,
@@ -210,30 +206,29 @@ return [
 ];
 ```
 
-## Requisitos
+## Requirements
 
-| Componente | Versión |
+| Component | Version |
 | --------- | ------- |
 | PHP | 8.2+ |
 | Laravel | 12.x / 13.x |
-| Base de datos | Cualquiera con transacciones (PostgreSQL, MySQL/MariaDB, SQLite, SQL Server) |
+| Database | Any with transaction support (PostgreSQL, MySQL/MariaDB, SQLite, SQL Server) |
 
-## Pruebas
+## Testing
 
 ```bash
 composer install
 composer test
 ```
 
-## Contribuir
+## Contributing
 
-Consulta [CONTRIBUTING.md](CONTRIBUTING.md).
+See [CONTRIBUTING.md](CONTRIBUTING.md).
 
-## Seguridad
+## Security
 
-Revisa la [política de seguridad](SECURITY.md) antes de reportar una
-vulnerabilidad.
+Review the [security policy](SECURITY.md) before reporting a vulnerability.
 
-## Licencia
+## License
 
-Publicado bajo la [licencia MIT](LICENSE).
+Released under the [MIT license](LICENSE).
