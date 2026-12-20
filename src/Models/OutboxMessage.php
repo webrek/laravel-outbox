@@ -14,6 +14,7 @@ use Webrek\Outbox\MessageStatus;
  * @property array<string, mixed>|null $headers
  * @property MessageStatus $status
  * @property int $attempts
+ * @property string|null $claim_token
  * @property Carbon $available_at
  * @property Carbon|null $dispatched_at
  * @property Carbon|null $failed_at

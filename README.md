@@ -12,10 +12,10 @@ retries and *backoff*. The write and the message commit together —either both
 land or neither does— so you never publish an event for a change that was rolled
 back, nor lose an event for a change that was committed.
 
-This is the producer half of *exactly-once*. Pair it with
-[webrek/laravel-idempotency](https://github.com/webrek/laravel-idempotency) on
-the consumer to get end-to-end *exactly-once* effects on top of *at-least-once*
-infrastructure.
+Delivery is *at least once*. Consumers must deduplicate by the stable message ID
+and make their effects idempotent. Ownership tokens protect the outbox row from
+stale workers; they cannot undo an external delivery that finished after a lease
+expired or prevent a duplicate after a crash between delivery and acknowledgment.
 
 ## Why
 
@@ -63,6 +63,24 @@ php artisan vendor:publish --tag=outbox-config
 
 ## Delivering messages through the relay
 
+### Upgrading an existing outbox table
+
+The relay now requires a nullable `claim_token` UUID column. New installations
+receive it in `outbox-migrations`. For an existing table, stop **all** old relay
+workers, publish the separate upgrade migration, migrate, and then start the
+updated workers:
+
+```bash
+php artisan vendor:publish --tag=outbox-upgrade-migrations
+php artisan migrate
+```
+
+Do not publish the upgrade migration for a fresh table that already includes
+the column. Keep the configured table name and connection unchanged while
+migrating. Old and new relay versions must not run together: old workers do not
+check claim ownership. Existing processing rows can be reclaimed after their
+normal timeout. Roll back only with workers stopped.
+
 Run the *relay* as a long-running *worker* (like `queue:work`):
 
 ```bash
@@ -74,6 +92,18 @@ parallel—, delivers each one to a **publisher**, and marks it as published. A
 failed delivery is retried with exponential *backoff* up to `max_attempts`,
 after which the message is discarded. A message left in `processing` by a
 *worker* that crashed is reclaimed once `claim_timeout` passes.
+
+Each row has a claim token. Before publishing, the relay renews only its own
+claim; rows reclaimed while waiting in a slow batch are skipped. Success and
+failure writes also require the same token, so late results cannot overwrite a
+newer worker's state. Set the publisher's timeout below `claim_timeout`; a single
+publication can still outlive its lease, so consumers must remain idempotent.
+`drain()` counts publication attempts, excluding rows skipped after losing ownership.
+
+Lifecycle notification listeners run after the delivery state is stored. If a
+listener throws, the error propagates to the worker without rescheduling an
+already published message or consuming another attempt. Repair/retry the
+notification separately instead of republishing the business message.
 
 Process a single batch and exit (useful for scheduled tasks or tests):
 

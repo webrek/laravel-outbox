@@ -49,6 +49,10 @@ class OutboxServiceProvider extends ServiceProvider
                 __DIR__ . '/../database/migrations/create_outbox_messages_table.php.stub' => $this->migrationPath(),
             ], 'outbox-migrations');
 
+            $this->publishes([
+                __DIR__ . '/../database/migrations/add_claim_token_to_outbox_messages_table.php.stub' => $this->app->databasePath('migrations/' . date('Y_m_d_His') . '_add_claim_token_to_outbox_messages_table.php'),
+            ], 'outbox-upgrade-migrations');
+
             $this->commands([
                 WorkCommand::class,
                 PruneCommand::class,

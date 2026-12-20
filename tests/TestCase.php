@@ -20,6 +20,7 @@ abstract class TestCase extends Orchestra
             $table->json('headers')->nullable();
             $table->string('status')->default('pending');
             $table->unsignedInteger('attempts')->default(0);
+            $table->uuid('claim_token')->nullable();
             $table->timestamp('available_at')->nullable();
             $table->timestamp('dispatched_at')->nullable();
             $table->timestamp('failed_at')->nullable();

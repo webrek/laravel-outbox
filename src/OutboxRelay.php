@@ -3,9 +3,11 @@
 namespace Webrek\Outbox;
 
 use Illuminate\Contracts\Events\Dispatcher;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Str;
+use RuntimeException;
 use Throwable;
 use Webrek\Outbox\Contracts\Publisher;
 use Webrek\Outbox\Events\OutboxMessageDiscarded;
@@ -30,17 +32,20 @@ class OutboxRelay
     public function drain(int $limit): int
     {
         $messages = $this->claim($limit);
+        $processed = 0;
 
         foreach ($messages as $message) {
-            $this->process($message);
+            if ($this->process($message)) {
+                $processed++;
+            }
         }
 
-        return $messages->count();
+        return $processed;
     }
 
     /**
-     * Atomically reserve up to $limit ready messages so concurrent relay
-     * workers never pick up the same row.
+     * Atomically reserve up to $limit ready messages. An expired claim may be
+     * reclaimed, so each completion must still prove ownership with its token.
      *
      * @return Collection<int, OutboxMessage>
      */
@@ -59,31 +64,60 @@ class OutboxRelay
                 ->get();
 
             foreach ($ready as $message) {
-                $message->forceFill([
+                $saved = $message->forceFill([
                     'status' => MessageStatus::Processing,
+                    'claim_token' => (string) Str::uuid(),
                     'updated_at' => Carbon::now(),
                 ])->save();
+
+                if (! $saved) {
+                    throw new RuntimeException('The outbox model cancelled the claim save.');
+                }
             }
 
             return $ready;
         });
     }
 
-    private function process(OutboxMessage $message): void
+    private function process(OutboxMessage $message): bool
     {
+        // A later row in a slow batch may already belong to another worker.
+        // Renew only while we still own the claim, immediately before publishing.
+        $renewal = ['claim_token' => (string) Str::uuid(), 'updated_at' => Carbon::now()];
+
+        // Rotate the token so MySQL reports a changed row even when its timestamp
+        // has second precision and the claim was created in the same second.
+        if ($this->owned($message)->update($renewal) !== 1) {
+            return false;
+        }
+
+        $message->forceFill($renewal)->syncOriginal();
+
+        // Publishers may refresh or mutate their model. Keep claim identity,
+        // connection, token and attempt count in a private snapshot they cannot
+        // change, so refreshing never adopts another worker's claim.
+        $claim = clone $message;
+        $claim->setConnection($message->getConnection()->getName());
+        $claim->setTable($message->getTable());
+
         try {
             $this->publisher->publish($message);
-
-            $message->forceFill([
-                'status' => MessageStatus::Published,
-                'dispatched_at' => Carbon::now(),
-                'last_error' => null,
-            ])->save();
-
-            $this->events->dispatch(new OutboxMessagePublished($message));
         } catch (Throwable $exception) {
-            $this->reschedule($message, $exception);
+            $this->reschedule($claim, $exception);
+
+            return true;
         }
+
+        if ($this->finish($claim, [
+            'status' => MessageStatus::Published,
+            'dispatched_at' => Carbon::now(),
+            'last_error' => null,
+        ])) {
+            // A listener error must not turn a successful publication into a retry.
+            $this->events->dispatch(new OutboxMessagePublished($claim));
+        }
+
+        return true;
     }
 
     private function reschedule(OutboxMessage $message, Throwable $exception): void
@@ -91,26 +125,53 @@ class OutboxRelay
         $attempts = $message->attempts + 1;
 
         if ($attempts >= $this->maxAttempts) {
-            $message->forceFill([
+            $saved = $this->finish($message, [
                 'status' => MessageStatus::Failed,
                 'attempts' => $attempts,
                 'failed_at' => Carbon::now(),
                 'last_error' => $this->errorMessage($exception),
-            ])->save();
+            ]);
 
-            $this->events->dispatch(new OutboxMessageDiscarded($message, $exception));
+            if ($saved) {
+                $this->events->dispatch(new OutboxMessageDiscarded($message, $exception));
+            }
 
             return;
         }
 
-        $message->forceFill([
+        $saved = $this->finish($message, [
             'status' => MessageStatus::Pending,
             'attempts' => $attempts,
             'available_at' => Carbon::now()->addSeconds($this->backoff->secondsFor($attempts)),
             'last_error' => $this->errorMessage($exception),
-        ])->save();
+        ]);
 
-        $this->events->dispatch(new OutboxMessageFailed($message, $exception));
+        if ($saved) {
+            $this->events->dispatch(new OutboxMessageFailed($message, $exception));
+        }
+    }
+
+    /** @return Builder<OutboxMessage> */
+    private function owned(OutboxMessage $message): Builder
+    {
+        return $message->newQuery()->whereKey($message->getKey())
+            ->where('status', MessageStatus::Processing)
+            ->where('claim_token', $message->claim_token);
+    }
+
+    /** @param array<string, mixed> $attributes */
+    private function finish(OutboxMessage $message, array $attributes): bool
+    {
+        $attributes['claim_token'] = null;
+        $attributes['updated_at'] = Carbon::now();
+
+        if ($this->owned($message)->update($attributes) !== 1) {
+            return false;
+        }
+
+        $message->forceFill($attributes)->syncOriginal();
+
+        return true;
     }
 
     private function errorMessage(Throwable $exception): string
