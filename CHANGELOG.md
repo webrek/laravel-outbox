@@ -6,6 +6,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- Fence claims with ownership tokens so an expired worker cannot overwrite a
+  newer publication, retry or discard. Renew ownership before each publish and
+  skip rows in a slow batch that another worker has already reclaimed.
+- Keep successfully published messages published if a notification listener
+  fails; listener errors propagate without consuming a delivery attempt.
+- Add a separate `outbox-upgrade-migrations` tag for existing installations and
+  regressions for stale claims, slow batches, notification failures and migration.
+
 ## [1.2.0] - 2026-06-16
 
 ### Added

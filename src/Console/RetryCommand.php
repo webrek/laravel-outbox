@@ -35,6 +35,7 @@ class RetryCommand extends Command
         $count = $query->update([
             'status' => MessageStatus::Pending,
             'attempts' => 0,
+            'claim_token' => null,
             'available_at' => Carbon::now(),
             'failed_at' => null,
             'last_error' => null,
